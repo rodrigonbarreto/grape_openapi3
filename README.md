@@ -1,6 +1,6 @@
 # grape_openapi3
 
-[![Gem Version](https://badge.fury.io/rb/grape_openapi3.svg)](https://rubygems.org/gems/grape_openapi3)
+[![Gem Version](https://img.shields.io/gem/v/grape_openapi3.svg)](https://rubygems.org/gems/grape_openapi3)
 [![Downloads](https://img.shields.io/gem/dt/grape_openapi3.svg)](https://rubygems.org/gems/grape_openapi3)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
