@@ -18,6 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The committed Gemfile.lock is resolved on Ruby 3.3 and locks deps that
+      # need >= 3.3 (dry-configurable, mustermann). A library should be tested
+      # against what each Ruby can install, so resolve per Ruby version.
+      - name: Resolve dependencies for Ruby ${{ matrix.ruby }}
+        run: rm Gemfile.lock
+
       - name: Set up Ruby ${{ matrix.ruby }}
         uses: ruby/setup-ruby@v1
         with:
@@ -46,7 +52,7 @@ jobs:
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version: .ruby-version # the app's Gemfile pins ruby "3.3.0"
+          ruby-version: "3.3" # latest 3.3.x; exact patch builds (3.3.0) disappear from new runners
           bundler-cache: true
           working-directory: example/rails_app
 

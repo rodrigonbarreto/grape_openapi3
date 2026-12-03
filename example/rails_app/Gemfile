@@ -1,6 +1,6 @@
 source "https://rubygems.org"
 
-ruby "3.3.0"
+ruby "~> 3.3.0" # any 3.3.x — CI runners only ship the latest patch
 
 gem "rails", "~> 8.0.3"
 gem "sqlite3", ">= 2.1"
