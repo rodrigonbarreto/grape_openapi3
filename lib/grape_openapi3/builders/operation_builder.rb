@@ -6,21 +6,22 @@ module GrapeOpenapi3
     # Delegates parameter building to ParameterBuilder and
     # registers any Grape::Entity response classes with the EntityReader.
     class OperationBuilder
-      def self.call(route_data, entity_reader, global_security: false)
-        new(route_data, entity_reader, global_security: global_security).call
+      def self.call(route_data, entity_reader, global_security: false, diagnostics: Diagnostics.new)
+        new(route_data, entity_reader, global_security: global_security, diagnostics: diagnostics).call
       end
 
-      def initialize(route_data, entity_reader, global_security: false)
+      def initialize(route_data, entity_reader, global_security: false, diagnostics: Diagnostics.new)
         @route           = route_data
         @entity_reader   = entity_reader
         @global_security = global_security
+        @diagnostics     = diagnostics
       end
 
       def call
-        param_result = ParameterBuilder.call(@route)
+        param_result = ParameterBuilder.call(@route, diagnostics: @diagnostics)
 
         operation = {}
-        operation["operationId"] = OperationIdBuilder.call(@route[:http_method], @route[:path])
+        operation["operationId"] = @route[:operation_id] || OperationIdBuilder.call(@route[:http_method], @route[:path])
         operation["summary"]     = @route[:summary]                    if @route[:summary]
         operation["description"] = @route[:detail]                     if @route[:detail]
         operation["tags"]        = @route[:tags]                       unless @route[:tags].empty?
@@ -37,11 +38,15 @@ module GrapeOpenapi3
 
       def build_responses
         responses = {}
-        responses[success_code] = build_success_response
+        success_entries.each do |entity|
+          code = success_code(entity)
+          responses[code] = build_success_response(entity)
+          report_missing_schema(code, responses[code])
+        end
 
         @route[:failure_codes].each do |info|
           code = (info[:code] || info["code"]).to_s
-          responses[code] = build_failure_response(info)
+          responses[code] = build_failure_response(info, code)
         end
 
         # Add 401 automatically when the API uses security and the route hasn't
@@ -53,8 +58,21 @@ module GrapeOpenapi3
         responses
       end
 
-      def success_code
+      # A 200 almost always has a body; 201/202/204 without one are legitimate.
+      def report_missing_schema(code, response)
+        return unless code == "200" && !response.key?("content")
+
+        @diagnostics.report("#{@route[:http_method].upcase} #{@route[:path]}", "200 response has no schema")
+      end
+
+      # `success:` is a single entity/hash, or an Array of hashes for several
+      # success codes: [{ code: 200, model: X }, { code: 202, message: "Queued" }]
+      def success_entries
         entity = @route[:success_entity]
+        entity.is_a?(Array) && !entity.empty? ? entity : [entity]
+      end
+
+      def success_code(entity)
         return "204" if entity.nil? && @route[:http_method] == "delete"
 
         # Explicit code in success hash always wins
@@ -76,26 +94,35 @@ module GrapeOpenapi3
         true
       end
 
-      def build_success_response
-        entity = @route[:success_entity]
+      def build_success_response(entity)
+        return { "description" => "No Content" } if entity.nil? && @route[:http_method] == "delete"
         return { "description" => "Success" } unless entity
 
         # Unpack hash form: { code: 201, message: "Created", model: ProductEntity, schema: {...} }
         description, entity_class, inline_schema = unpack_success(entity)
-        build_response(description, entity_class, inline_schema, is_array: @route[:is_array])
+        is_array = @route[:is_array] || (entity.is_a?(Hash) && (entity[:is_array] || entity["is_array"])) || false
+        build_response(description, entity_class, inline_schema, is_array: is_array)
       end
 
       # A failure entry may carry a typed body, e.g.
       #   failure: [{ code: 422, message: "Validation error", model: ErrorEntity }]
       #   failure: [{ code: 404, message: "Not found", schema: { ... } }]
       # Without :model/:schema it stays a bare { "description" => message }.
-      def build_failure_response(info)
-        message       = info[:message] || info["message"] || ""
+      # Without a message the description falls back to the HTTP reason phrase.
+      def build_failure_response(info, code)
+        message       = (info[:message] || info["message"]).to_s
+        message       = reason_phrase(code) if message.strip.empty?
         model         = info[:model]   || info["model"]
         inline_schema = info[:schema]  || info["schema"]
         is_array      = info[:is_array] || info["is_array"] || false
 
         build_response(message, (model if model.is_a?(Class)), inline_schema, is_array: is_array)
+      end
+
+      # OpenAPI requires a non-empty description on every response.
+      def reason_phrase(code)
+        phrase = Rack::Utils::HTTP_STATUS_CODES[code.to_i] if defined?(Rack::Utils::HTTP_STATUS_CODES)
+        phrase || "Response #{code}"
       end
 
       # Shared builder for success and failure responses.

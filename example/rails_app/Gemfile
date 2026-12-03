@@ -23,3 +23,8 @@ group :development, :test do
   gem "factory_bot_rails", "~> 6.4"
   gem "faker"
 end
+
+group :test do
+  gem "rspec-rails", "~> 8.0"
+  gem "json_schemer", "~> 2.4" # validates real responses against the generated OpenAPI doc
+end

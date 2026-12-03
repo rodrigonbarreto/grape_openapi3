@@ -1,13 +1,26 @@
 module V1
   class Products < Grape::API
-    PAGE_SIZE = 20
+    PAGE_SIZE   = 20
+    # Grape requires range bounds of the param's own type for BigDecimal.
+    PRICE_RANGE = (BigDecimal("0")..)
+    SORTS = {
+      "name"   => { name: :asc },
+      "price"  => { price: :asc },
+      "newest" => { created_at: :desc },
+    }.freeze
+
+    # Rails' RequestId middleware reads this header, tags the logs with it and
+    # echoes it back — so it is documented on every product endpoint.
+    REQUEST_ID_HEADER = {
+      "X-Request-Id" => { description: "Optional client trace id; echoed back and used to tag the logs" },
+    }.freeze
 
     helpers do
       def paginate(scope)
-        page  = [params[:page].to_i, 1].max
-        per   = [params[:per_page].to_i.positive? ? params[:per_page].to_i : PAGE_SIZE, 100].min
+        page  = params[:page]
+        per   = params[:per_page]
         total = scope.count
-        [scope.offset((page - 1) * per).limit(per), total, page, (total.to_f / per).ceil]
+        [scope.offset((page - 1) * per).limit(per), total, page, per, (total.to_f / per).ceil]
       end
 
       def find_product!
@@ -15,144 +28,142 @@ module V1
       rescue ActiveRecord::RecordNotFound
         error!({ error: "Product not found" }, 404)
       end
-    end
 
-    resource :products do
-      desc "List all products", {
-        success: { code: 200, model: Entities::ProductListEntity, message: "List of products returned successfully." },
-        failure: [
-          { code: 401, message: "Unauthorized" },
-        ],
-        detail: "Returns a paginated list of products. Supports filtering by name, category, and active status.",
-        tags:   ["products"],
-        params: {
-          page:        { type: Integer, desc: "Page number (default: 1)" },
-          per_page:    { type: Integer, desc: "Items per page (max: 100)" },
-          search:      { type: String,  desc: "Filter by name or description" },
-          category_id: { type: Integer, desc: "Filter by category ID" },
-          active:      { type: Grape::API::Boolean, desc: "Filter by active status" },
-        }
-      }
-      params do
-        optional :page,     type: Integer
-        optional :per_page, type: Integer
-        optional :search,     type: String
-        optional :category_id, type: Integer
-        optional :active,      type: Grape::API::Boolean
-      end
-      get do
-        scope = Product.all
-        scope = scope.search(params[:search])
-        scope = scope.by_category(params[:category_id])
-        scope = scope.where(active: params[:active]) unless params[:active].nil?
-
-        records, total, page, pages = paginate(scope)
-
-        present(
-          { data: records, total: total, page: page, pages: pages },
-          with: Entities::ProductListEntity
-        )
+      # Only the attributes the client actually sent (PATCH semantics).
+      def product_attributes
+        declared(params, include_missing: false).except(:id)
       end
 
-      desc "Get a product", {
-        success: { code: 200, model: Entities::ProductEntity, message: "Product returned successfully." },
-        failure: [
-          { code: 404, message: "Product not found", model: Entities::ErrorEntity },
-        ],
-        detail: "Returns a single product by its ID.",
-        tags:   ["products"],
-      }
-      params do
-        requires :id, type: Integer, desc: "Product ID"
-      end
-      get ":id" do
-        present find_product!, with: Entities::ProductEntity
-      end
-
-      desc "Create a product", {
-        success: { code: 201, model: Entities::ProductEntity, message: "Product created successfully." },
-        failure: [
-          { code: 422, message: "Validation error", model: Entities::ValidationErrorEntity },
-        ],
-        detail: "Creates a new product. Name, price and stock are required.",
-        tags:   ["products"],
-        params: {
-          name:        { type: String,  required: true, desc: "Product name" },
-          price:       { type: Float,   required: true, desc: "Price in USD" },
-          stock:       { type: Integer, required: true, desc: "Initial stock quantity" },
-          description: { type: String,  desc: "Full description" },
-          category_id: { type: Integer, desc: "Category ID" },
-          active:      { type: Grape::API::Boolean, desc: "Active status (default: true)" },
-        }
-      }
-      params do
-        requires :name,  type: String
-        requires :price, type: BigDecimal
-        requires :stock, type: Integer
-        optional :description, type: String
-        optional :category_id, type: Integer
-        optional :active,      type: Grape::API::Boolean, default: true
-      end
-      post do
-        product = Product.new(params.slice(:name, :price, :stock, :description, :category_id, :active))
+      def save_and_present(product)
         if product.save
           present product, with: Entities::ProductEntity
         else
           error!({ errors: product.errors.full_messages }, 422)
         end
       end
+    end
 
-      desc "Update a product", {
-        success: { code: 200, model: Entities::ProductEntity, message: "Product updated successfully." },
-        failure: [
-          { code: 404, message: "Product not found", model: Entities::ErrorEntity },
-          { code: 422, message: "Validation error", model: Entities::ValidationErrorEntity },
-        ],
-        detail: "Partially updates a product. Only the provided fields are changed.",
-        tags:   ["products"],
-        params: {
-          name:        { type: String,  desc: "Product name" },
-          price:       { type: Float,   desc: "Price in USD" },
-          stock:       { type: Integer, desc: "Stock quantity" },
-          description: { type: String,  desc: "Full description" },
-          category_id: { type: Integer, desc: "Category ID" },
-          active:      { type: Grape::API::Boolean, desc: "Active status" },
+    resource :products do
+      desc "List products", {
+        success: { code: 200, model: Entities::ProductListEntity, message: "Paginated list of products" },
+        failure: [{ code: 422, message: "Invalid query parameters", model: Entities::ValidationErrorEntity }],
+        detail:  "Paginated, filterable and sortable list of products.",
+        headers: REQUEST_ID_HEADER,
+        tags:    ["products"],
+      }
+      params do
+        optional :page,        type: Integer, default: 1,         values: (1..),  desc: "Page number"
+        optional :per_page,    type: Integer, default: PAGE_SIZE, values: 1..100, desc: "Items per page"
+        optional :search,      type: String,  length: { max: 100 }, allow_blank: false,
+                               desc: "Filter by name or description"
+        optional :category_id, type: Integer, desc: "Filter by category ID"
+        optional :active,      type: Grape::API::Boolean, desc: "Filter by active status"
+        optional :sort,        type: String,  default: "newest", values: SORTS.keys, desc: "Sort order"
+      end
+      get do
+        scope = Product.includes(:category).order(SORTS.fetch(params[:sort]))
+        scope = scope.search(params[:search])
+        scope = scope.by_category(params[:category_id])
+        scope = scope.where(active: params[:active]) unless params[:active].nil?
+
+        records, total, page, per_page, pages = paginate(scope)
+
+        present(
+          { data: records, total: total, page: page, per_page: per_page, pages: pages },
+          with: Entities::ProductListEntity
+        )
+      end
+
+      desc "Create a product", {
+        success: { code: 201, model: Entities::ProductEntity, message: "Product created" },
+        failure: [{ code: 422, message: "Validation error", model: Entities::ValidationErrorEntity }],
+        detail:  "Name, price and stock are required.",
+        headers: REQUEST_ID_HEADER,
+        tags:    ["products"],
+      }
+      params do
+        requires :name,        type: String,     length: { min: 2, max: 100 }, desc: "Product name"
+        requires :price,       type: BigDecimal, values: PRICE_RANGE, desc: "Price in USD"
+        requires :stock,       type: Integer,    values: (0..), desc: "Initial stock quantity"
+        optional :description, type: String,     length: { max: 2000 }, desc: "Full description"
+        optional :category_id, type: Integer,    desc: "Category ID"
+        optional :active,      type: Grape::API::Boolean, default: true, desc: "Active status"
+      end
+      post do
+        save_and_present Product.new(product_attributes)
+      end
+
+      route_param :id, type: Integer, desc: "Product ID" do
+        desc "Get a product", {
+          success: { code: 200, model: Entities::ProductEntity, message: "Product found" },
+          failure: [{ code: 404, message: "Product not found", model: Entities::ErrorEntity }],
+          headers: REQUEST_ID_HEADER,
+          tags:    ["products"],
         }
-      }
-      params do
-        requires :id, type: Integer, desc: "Product ID",
-                 documentation: { param_type: "path" }
-        optional :name,        type: String
-        optional :price,       type: BigDecimal
-        optional :stock,       type: Integer
-        optional :description, type: String
-        optional :category_id, type: Integer
-        optional :active,      type: Grape::API::Boolean
-      end
-      put ":id" do
-        product = find_product!
-        attrs   = params.slice(:name, :price, :stock, :description, :category_id, :active)
-                        .reject { |_, v| v.nil? }
-        if product.update(attrs)
-          present product, with: Entities::ProductEntity
-        else
-          error!({ errors: product.errors.full_messages }, 422)
+        get do
+          present find_product!, with: Entities::ProductEntity
         end
-      end
 
-      desc "Delete a product", {
-        failure: [
-          { code: 404, message: "Product not found", model: Entities::ErrorEntity },
-        ],
-        detail: "Permanently deletes a product. This action cannot be undone.",
-        tags:   ["products"],
-      }
-      params do
-        requires :id, type: Integer, desc: "Product ID"
-      end
-      delete ":id" do
-        find_product!.destroy!
-        status 204
+        desc "Replace a product", {
+          success: { code: 200, model: Entities::ProductEntity, message: "Product replaced" },
+          failure: [
+            { code: 404, message: "Product not found", model: Entities::ErrorEntity },
+            { code: 422, message: "Validation error",  model: Entities::ValidationErrorEntity },
+          ],
+          detail:  "Full replacement: name, price and stock are required.",
+          headers: REQUEST_ID_HEADER,
+          tags:    ["products"],
+        }
+        params do
+          requires :name,        type: String,     length: { min: 2, max: 100 }, desc: "Product name"
+          requires :price,       type: BigDecimal, values: PRICE_RANGE, desc: "Price in USD"
+          requires :stock,       type: Integer,    values: (0..), desc: "Stock quantity"
+          optional :description, type: String,     length: { max: 2000 }, desc: "Full description"
+          optional :category_id, type: Integer,    desc: "Category ID"
+          optional :active,      type: Grape::API::Boolean, desc: "Active status"
+        end
+        put do
+          product = find_product!
+          product.assign_attributes(description: nil, category_id: nil) # replace, not merge
+          product.assign_attributes(product_attributes)
+          save_and_present product
+        end
+
+        # Same path as PUT → gets its own operationId (patchProduct).
+        desc "Update a product partially", {
+          success: { code: 200, model: Entities::ProductEntity, message: "Product updated" },
+          failure: [
+            { code: 404, message: "Product not found", model: Entities::ErrorEntity },
+            { code: 422, message: "Validation error",  model: Entities::ValidationErrorEntity },
+          ],
+          detail:  "Only the provided fields are changed.",
+          headers: REQUEST_ID_HEADER,
+          tags:    ["products"],
+        }
+        params do
+          optional :name,        type: String,     length: { min: 2, max: 100 }, desc: "Product name"
+          optional :price,       type: BigDecimal, values: PRICE_RANGE, desc: "Price in USD"
+          optional :stock,       type: Integer,    values: (0..), desc: "Stock quantity"
+          optional :description, type: String,     length: { max: 2000 }, desc: "Full description"
+          optional :category_id, type: Integer,    desc: "Category ID"
+          optional :active,      type: Grape::API::Boolean, desc: "Active status"
+        end
+        patch do
+          product = find_product!
+          product.assign_attributes(product_attributes)
+          save_and_present product
+        end
+
+        desc "Delete a product", {
+          failure: [{ code: 404, message: "Product not found", model: Entities::ErrorEntity }],
+          detail:  "Permanently deletes a product. This action cannot be undone.",
+          headers: REQUEST_ID_HEADER,
+          tags:    ["products"],
+        }
+        delete do
+          find_product!.destroy!
+          body false
+        end
       end
     end
   end

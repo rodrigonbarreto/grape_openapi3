@@ -1,5 +1,9 @@
 # grape_openapi3
 
+[![Gem Version](https://badge.fury.io/rb/grape_openapi3.svg)](https://rubygems.org/gems/grape_openapi3)
+[![Downloads](https://img.shields.io/gem/dt/grape_openapi3.svg)](https://rubygems.org/gems/grape_openapi3)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Generate **OpenAPI 3.0** documentation directly from your [Grape](https://github.com/ruby-grape/grape) API — no conversion, no middleman, no grape-swagger required.
 
 The gem reads your routes, `params do` blocks, `desc` options, and `Grape::Entity` classes and produces a valid `openapi.json` in one call.
@@ -105,7 +109,18 @@ success: { code: 200, message: "Done." }
 
 # Full form: code + entity + message
 success: { code: 201, model: Entities::ProductEntity, message: "Product created." }
+
+# Array body: route-level is_array (or is_array: true inside the hash)
+desc "List products", success: Entities::ProductEntity, is_array: true
+
+# Several success responses, each with its own body
+success: [
+  { code: 200, model: Entities::ProductEntity, is_array: true, message: "Imported synchronously" },
+  { code: 202, model: Entities::ImportJobEntity, message: "Import queued" },
+]
 ```
+
+A `DELETE` without a success entity is documented as `204 No Content`.
 
 ### Failure options (typed error responses)
 
@@ -119,6 +134,7 @@ failure: [
   { code: 404, message: "Not found",   model: Entities::ErrorEntity },     # $ref to a schema
   { code: 422, message: "Validation",  model: Entities::ValidationErrorEntity },
   { code: 409, message: "Conflict",    schema: { type: "object", properties: { code: { type: "string" } } } },
+  [429],                                                                   # no message → "Too Many Requests"
 ]
 ```
 
@@ -139,6 +155,39 @@ end
 ```
 
 Both styles (`desc params:` hash and `params do` block) are supported and can be mixed.
+Prefer one `params do` block per route: declaring the same param in both places
+lets the two drift apart.
+
+### Param validations become schema keywords
+
+Grape validations are translated, so the doc tells clients exactly what Grape accepts:
+
+| Grape | OpenAPI |
+|---|---|
+| `values: %w[a b]` / `values: -> { %w[a b] }` | `enum` (a zero-arity proc is evaluated at generation time) |
+| `values: 1..100` / `(1..)` / `(..30)` | `minimum` / `maximum` (never an exploded enum) |
+| `values: ->(v) { … }` (validator proc) | omitted — it can't be expressed as a schema |
+| `regexp: /\A[a-z]+\z/` | `pattern: "^[a-z]+$"` (Ruby anchors converted to ECMA) |
+| `length: { min:, max: }` / `{ is: }` | `minLength`/`maxLength` on strings, `minItems`/`maxItems` on arrays |
+| `allow_blank: false` | `minLength: 1` |
+| `type: Array[String], values: […]` / `regexp:` | constraint applied to each **item** |
+| `types: [Integer, String]` | `oneOf` |
+| `type: JSON` / `Array[JSON]` | object-or-array-of-objects / array of objects |
+| `documentation: { min_length:, deprecated:, … }` | same keywords as entities (below) |
+
+> For `type: BigDecimal`, Grape requires range bounds of the same type:
+> `values: (BigDecimal("0")..)`.
+
+### Header parameters
+
+```ruby
+desc "List products", headers: {
+  "X-Tenant-Id"  => { description: "Tenant the request acts on", required: true },
+  "X-Request-Id" => { description: "Optional trace id" },
+}
+```
+
+Each header becomes an `in: header` parameter.
 
 ---
 
@@ -166,6 +215,11 @@ class OrderEntity < Grape::Entity
 end
 ```
 
+A nullable `$ref` is emitted as `anyOf: [{ $ref }, { type: object, nullable: true, enum: [null] }]`.
+In OpenAPI 3.0.3 `nullable` only widens a `type` declared in the same schema, so
+the common `allOf: [$ref] + nullable: true` form actually **rejects** `null` in
+strict validators (`json_schemer`, `committee`, …).
+
 Array responses via `is_array: true`:
 
 ```ruby
@@ -175,6 +229,40 @@ class ProductListEntity < Grape::Entity
   expose :total, documentation: { type: Integer, desc: "Total records", required: true }
 end
 ```
+
+### Block, merged and conditional exposures
+
+```ruby
+class ArticleEntity < BaseEntity                    # inherited exposures are included
+  # Block exposure → inline object with its own `required` list
+  expose :stats, documentation: { desc: "Engagement", required: true } do
+    expose :views,  documentation: { type: Integer, required: true }
+    expose :rating, documentation: { type: Float }
+  end
+
+  # merge: true → AuditEntity's fields land directly on ArticleEntity
+  expose :audit, using: AuditEntity, merge: true
+
+  # Conditional (if:/unless:) → documented, but never `required` (it may be absent)
+  expose :internal_notes, if: ->(_, opts) { opts[:admin] },
+                          documentation: { type: String, required: true }
+end
+```
+
+### Entity documentation keywords
+
+| `documentation:` key | OpenAPI | Lands on |
+|---|---|---|
+| `type`, `desc`, `required`, `nullable` | `type`, `description`, `required`, `nullable` | property |
+| `values:` / `enum:` (list, Range, lazy proc) | `enum` / `minimum` + `maximum` | value* |
+| `format`, `minimum`, `maximum` | same | value* |
+| `min_length`, `max_length`, `pattern` (Regexp or String), `multiple_of` | `minLength`, `maxLength`, `pattern`, `multipleOf` | value* |
+| `min_items`, `max_items`, `unique_items` | `minItems`, `maxItems`, `uniqueItems` | array |
+| `read_only`, `write_only`, `deprecated` | `readOnly`, `writeOnly`, `deprecated` | property |
+| `default`, `example` | same | property |
+
+\* the property itself, or its `items` for an array of scalars (`type: [String]`).
+camelCase keys (`minLength`, `readOnly`, …) are accepted too.
 
 ---
 
@@ -199,6 +287,11 @@ doc = GrapeOpenapi3.generate(
 
 When `security` is set, a `401 Unauthorized` response is **automatically added** to every endpoint. Routes that explicitly set `security: []` are treated as public and skip the 401.
 
+> **Server URL:** generated paths already include the Grape `prefix`/`version`
+> (e.g. `/api/v1/products`). The server URL should only add the path where
+> `config/routes.rb` mounts the API (nothing if it's mounted at `/`) — otherwise
+> Swagger UI's "Try it out" calls `/api/v1/api/v1/products`.
+
 ---
 
 ## operationId
@@ -213,8 +306,56 @@ Every operation gets a unique `operationId` automatically derived from the HTTP 
 | PUT | `/products/{id}` | `updateProduct` |
 | DELETE | `/products/{id}` | `deleteProduct` |
 | GET | `/products/{id}/images` | `listProductImages` |
+| PATCH | `/products/{id}` (next to a PUT) | `patchProduct` |
+
+operationIds are always unique: when two operations would get the same id, `PUT`
+keeps `update…` and the other falls back to its HTTP verb (then a numeric suffix).
+Set one explicitly with `nickname:` (or `operation_id:`):
+
+```ruby
+desc "Publish a product", nickname: "publishProduct"
+```
 
 This makes Postman imports, SDK generators, and Redoc anchors work out of the box.
+
+---
+
+## Strict mode
+
+By default, anything the generator can't type is documented as a `string`
+without complaint. Strict mode reports those gaps instead:
+
+```ruby
+GrapeOpenapi3.generate(API, info: { … }, strict: :warn)  # one warning per gap on stderr
+GrapeOpenapi3.generate(API, info: { … }, strict: true)   # raises GrapeOpenapi3::StrictModeError
+```
+
+```
+ProductEntity.created_at: no documentation type — documented as string
+ProductEntity.amount: unknown type Money — documented as string
+ProductEntity.owner: using: Missing::Entity cannot be resolved — documented as object
+ProductEntity.stats.views: no documentation type — documented as string
+GET /products/{id}: param id has no type — documented as string
+GET /health: 200 response has no schema
+```
+
+A good setup is `strict: true` in CI / your rake task and the default in the
+live endpoint. An unresolvable `using:` is always emitted as a plain object
+(never a broken `$ref`), strict or not.
+
+---
+
+## Testing your docs
+
+`example/rails_app/spec/` shows a contract-test pattern worth copying: call every
+endpoint for real and validate each response body against the generated document
+with [`json_schemer`](https://github.com/davishmcclurg/json_schemer), in strict
+mode (`additionalProperties: false` on the test copy), so a field the API returns
+but the entity doesn't declare fails the build:
+
+```ruby
+expect(response).to match_openapi_contract("get", "/api/v1/products/{id}")
+```
 
 ---
 
@@ -265,11 +406,15 @@ Rails serves `public/` as static files automatically. Navigate to `http://localh
 The `example/rails_app/` folder is a complete, runnable **Rails 8 + Grape** API you
 can use to see everything in action. It models a small real-world domain:
 
-- **`Product`** — CRUD resource (`/api/v1/products`)
-- **`Category`** — `Product belongs_to :category`, exposed as a **nested entity**
+- **`Product`** — CRUD resource (`/api/v1/products`) with `PUT` and `PATCH`,
+  paginated/filterable/sortable list, param constraints and a documented header
+- **`Category`** — `Product belongs_to :category`, exposed as a **nullable nested entity**;
+  `/api/v1/categories` (conditional `products_count`) and `/categories/{id}/products`
 - **Typed errors** — `404`/`422` responses carry `ErrorEntity` / `ValidationErrorEntity`
 - **Live docs** — the OpenAPI JSON is served dynamically by a mounted endpoint
   (`V1::OpenapiDoc`), no build step required
+- **Contract tests** — every endpoint called for real and validated against the doc,
+  plus a strict-mode check
 
 ### Run it
 
@@ -278,6 +423,7 @@ cd example/rails_app
 bundle install
 bin/rails db:prepare        # create + migrate + seed (5 categories, 20 products)
 bin/rails server
+bundle exec rspec           # contract tests
 ```
 
 ### What to open
@@ -290,8 +436,10 @@ bin/rails server
 
 ### Things to notice in the docs
 
-- `ProductEntity.category` is a `$ref` to `CategoryEntity` (the `belongs_to`).
-- `POST /api/v1/products` shows the `404`/`422` responses with **typed bodies**.
+- `ProductEntity.category` is a nullable `$ref` to `CategoryEntity` (the `belongs_to`).
+- `POST /api/v1/products` shows the `422` response with a **typed body**, and its
+  params carry `minLength`/`maxLength`/`minimum` from the Grape validations.
+- `PUT` and `PATCH /api/v1/products/{id}` get distinct operationIds.
 - Edit an entity or route, refresh `/swagger.html` — the doc updates immediately
   (it's generated per request; no rake step needed).
 
@@ -300,13 +448,18 @@ bin/rails server
 If you'd rather serve a static file (e.g. for hosting), there's also a rake task:
 
 ```bash
-bundle exec rake openapi:generate           # writes public/openapi.json
-OPENAPI_SERVER_URL=https://api.example.com/api/v1 bundle exec rake openapi:generate
+bundle exec rake openapi:generate           # writes public/openapi.json (strict mode)
+OPENAPI_SERVER_URL=https://api.example.com bundle exec rake openapi:generate
 ```
 
 There's also a dependency-free plain-Grape example at `example/` (run
-`bundle exec ruby example/generate.rb` to produce `example/openapi.json`), which
-additionally showcases nested params and the collision-free schema naming.
+`bundle exec ruby example/generate.rb` to produce `example/openapi.json`). It is
+the **catalog of every feature** — each line of `example/api.rb` and
+`example/entities.rb` is commented with what it becomes in the doc: nested and
+array-of-object params, multipart uploads, multiple success responses, block /
+merged / conditional exposures, every documentation keyword, variant and JSON
+types, `nickname:`, a public `security: []` route and collision-free schema naming.
+It is generated with `strict: true`.
 
 ---
 
@@ -314,15 +467,25 @@ additionally showcases nested params and the collision-free schema naming.
 
 | Ruby / Grape type | OpenAPI schema |
 |---|---|
-| `String` | `{ "type": "string" }` |
+| `String` / `Symbol` | `{ "type": "string" }` |
 | `Integer` | `{ "type": "integer" }` |
-| `Float` / `BigDecimal` | `{ "type": "number", "format": "float" }` |
+| `Float` | `{ "type": "number", "format": "float" }` |
+| `BigDecimal` | `{ "type": "number", "format": "double" }` |
+| `Numeric` | `{ "type": "number" }` |
 | `Date` | `{ "type": "string", "format": "date" }` |
 | `DateTime` / `Time` | `{ "type": "string", "format": "date-time" }` |
 | `Grape::API::Boolean` / `:boolean` | `{ "type": "boolean" }` |
-| `File` | `{ "type": "string", "format": "binary" }` |
+| `File` | `{ "type": "string", "format": "binary" }` (multipart body) |
 | `Hash` | `{ "type": "object" }` |
-| `[String]` / `[Integer]` | `{ "type": "array", "items": { ... } }` |
+| `JSON` | `{ "oneOf": [object, array of objects] }` |
+| `[String]` / `Array[Integer]` | `{ "type": "array", "items": { ... } }` |
+| `[Integer, String]` / `types: [...]` | `{ "oneOf": [ ... ] }` |
+| `"string"`, `"integer"`, `"number"`, `"boolean"`, `"object"`, `"array"` | the same OpenAPI type |
+
+Anything else is documented as `string` — use [strict mode](#strict-mode) to catch it.
+
+> A `BigDecimal` attribute serializes to a JSON **string** (`"29.9"`). If an entity
+> documents it as a number, convert it: `expose(:price, documentation: { type: Float }) { |p, _| p.price.to_f }`.
 
 ---
 

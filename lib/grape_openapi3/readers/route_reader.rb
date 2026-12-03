@@ -20,6 +20,8 @@ module GrapeOpenapi3
     #   route.options[:consumes]      → consumes
     #   route.options[:produces]      → produces
     #   route.options[:security]      → security
+    #   route.options[:nickname]      → operation_id (alias: :operation_id)
+    #   route.options[:headers]       → headers (header parameters)
     #   route.params                  → params (path captures + declared params merged)
     class RouteReader
       def self.call(route)
@@ -36,12 +38,14 @@ module GrapeOpenapi3
         {
           http_method:    @route.request_method.downcase,
           path:           PathNormalizer.call(@route.path, version: route_version),
+          operation_id:   (@route.options[:nickname] || @route.options[:operation_id])&.to_s,
           summary:        summary,
           detail:         @route.options[:detail],
           tags:           Array(@route.options[:tags]),
           deprecated:     @route.options[:deprecated] || false,
           security:       @route.options[:security],
           params:         normalized_params,
+          headers:        @route.options[:headers],
           success_entity: success_entity,
           is_array:       @route.options[:is_array] || false,
           failure_codes:  normalized_failure_codes,
@@ -95,7 +99,44 @@ module GrapeOpenapi3
         # Remove Grape's internal :version path capture — it is resolved into the path
         # string itself (e.g. /api/v1/...) and must not appear as an API parameter.
         symbol_keys.delete(:version)
+
+        validator_constraints.each do |name, constraints|
+          symbol_keys[name] = symbol_keys[name].merge(constraints) if symbol_keys[name].is_a?(Hash)
+        end
         symbol_keys
+      end
+
+      VALIDATOR_CONSTRAINTS = {
+        "RegexpValidator"     => ->(opts) { { regexp: opts } },
+        "LengthValidator"     => ->(opts) { opts.is_a?(Hash) && opts[:is] ? { length_is: opts[:is] } : {} },
+        "AllowBlankValidator" => lambda { |opts|
+          value = opts.is_a?(Hash) ? opts[:value] : opts
+          value == false ? { allow_blank: false } : {}
+        },
+      }.freeze
+
+      # Constraints Grape keeps only on validators, not in route.params:
+      #   regexp:            → :regexp
+      #   length: { is: n }  → :length_is   (min/max already arrive as :min_length/:max_length)
+      #   allow_blank: false → :allow_blank
+      # Keyed like route.params ("address[zip]"). Reads Grape internals, so any
+      # change in their shape degrades to "no extra constraints" instead of raising.
+      def validator_constraints
+        saved = @route.app.inheritable_setting.route[:saved_validations]
+        return {} unless saved.respond_to?(:each)
+
+        saved.each_with_object({}) do |validation, acc|
+          name   = validation[:validator_class].to_s.split("::").last
+          mapper = VALIDATOR_CONSTRAINTS[name]
+          next unless mapper
+
+          Array(validation[:attributes]).each do |attr|
+            key = validation[:params_scope].full_name(attr).to_sym
+            (acc[key] ||= {}).merge!(mapper.call(validation[:options]))
+          end
+        end
+      rescue StandardError
+        {}
       end
 
       def success_entity

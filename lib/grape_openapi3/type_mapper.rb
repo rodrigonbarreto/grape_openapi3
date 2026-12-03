@@ -8,6 +8,7 @@ module GrapeOpenapi3
 
     PRIMITIVES = {
       "String"     => { "type" => "string" },
+      "Symbol"     => { "type" => "string" },
       "Integer"    => { "type" => "integer" },
       "Float"      => { "type" => "number", "format" => "float" },
       "BigDecimal" => { "type" => "number", "format" => "double" },
@@ -20,22 +21,50 @@ module GrapeOpenapi3
       "File"       => { "type" => "string", "format" => "binary" },
       "Hash"       => { "type" => "object" },
       "Array"      => { "type" => "array", "items" => {} },
+      # OpenAPI type names, as often written in grape-swagger style docs
+      "string"     => { "type" => "string" },
+      "integer"    => { "type" => "integer" },
+      "number"     => { "type" => "number" },
+      "object"     => { "type" => "object" },
+      "array"      => { "type" => "array", "items" => {} },
     }.freeze
 
     def self.call(type)
       new(type).call
     end
 
+    # The name of the first type the mapper does not know (and would fall back
+    # to string for), or nil when every type is known. Used by strict mode.
+    def self.unknown_type(type)
+      new(type).unknown_type
+    end
+
+    def unknown_type
+      return nil if boolean?
+      return @type.filter_map { |t| TypeMapper.unknown_type(t) }.first       if @type.is_a?(Array)
+      return string_list.filter_map { |t| TypeMapper.unknown_type(t) }.first if string_list
+
+      name = type_name(@type)
+      name == "JSON" || PRIMITIVES.key?(name) ? nil : name
+    end
+
     def initialize(type)
       @type = type
     end
 
+    # Grape's JSON type accepts a Hash or an Array of Hashes.
+    JSON_SCHEMA = {
+      "oneOf" => [{ "type" => "object" }, { "type" => "array", "items" => { "type" => "object" } }],
+    }.freeze
+
     def call
       return { "type" => "boolean" } if boolean?
-      return array_schema               if @type.is_a?(Array)
-      return string_array_schema        if string_array?
+      return list_schema(@type)       if @type.is_a?(Array)
+      return list_schema(string_list) if string_list
 
-      name = @type.is_a?(Class) ? @type.name.to_s : @type.to_s
+      name = type_name(@type)
+      return deep_dup(JSON_SCHEMA) if name == "JSON"
+
       (PRIMITIVES[name] || { "type" => "string" }).dup
     end
 
@@ -44,25 +73,37 @@ module GrapeOpenapi3
     def boolean?
       return true if @type == :boolean || @type == "boolean"
 
-      name = @type.is_a?(Class) ? @type.name.to_s : @type.to_s
-      BOOLEAN_CLASS_NAMES.include?(name)
+      BOOLEAN_CLASS_NAMES.include?(type_name(@type))
     end
 
-    def string_array?
-      @type.is_a?(String) && @type.match?(/\A\[(\w+)\]\z/)
+    def type_name(type)
+      type.is_a?(Module) ? type.name.to_s : type.to_s
     end
 
-    def string_array_schema
-      inner_name = @type.match(/\A\[(\w+)\]\z/)[1]
-      inner_class = Object.const_get(inner_name) rescue nil
-      items = inner_class ? TypeMapper.call(inner_class) : {}
+    # Grape serializes list types to strings in route.params:
+    # "[String]" → ["String"], "[Integer, String]" → ["Integer", "String"]
+    def string_list
+      return @string_list if defined?(@string_list)
+
+      match = @type.is_a?(String) && @type.match(/\A\[(.*)\]\z/)
+      @string_list = match && match[1].split(",").map(&:strip).reject(&:empty?)
+    end
+
+    # [A]       → array of A (Array[JSON] → array of objects)
+    # [A, B, …] → oneOf, Grape's variant ("multiple types") declaration
+    def list_schema(types)
+      return { "oneOf" => types.map { |t| TypeMapper.call(t) } } if types.size > 1
+
+      inner = types.first
+      items = if inner.nil?                    then {}
+              elsif type_name(inner) == "JSON" then { "type" => "object" }
+              else                                  TypeMapper.call(inner)
+              end
       { "type" => "array", "items" => items }
     end
 
-    def array_schema
-      inner = @type.first
-      items = inner ? TypeMapper.call(inner) : {}
-      { "type" => "array", "items" => items }
+    def deep_dup(schema)
+      Marshal.load(Marshal.dump(schema))
     end
   end
 end

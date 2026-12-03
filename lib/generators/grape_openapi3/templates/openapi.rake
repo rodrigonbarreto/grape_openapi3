@@ -5,13 +5,17 @@ namespace :openapi do
     Generate OpenAPI 3.0 JSON documentation.
 
     ENV vars (all optional):
-      OPENAPI_SERVER_URL   — server URL (default: http://localhost:3000/api)
+      OPENAPI_SERVER_URL   — server URL (default: http://localhost:3000).
+                             Generated paths already include the Grape `prefix`/`version`
+                             (e.g. /api/v1/...) — don't repeat them here. Only add the
+                             path where config/routes.rb mounts the API, if it isn't "/"
+                             (e.g. `mount MyApi => "/api"` → http://localhost:3000/api).
       OPENAPI_OUTPUT_PATH  — output file path (default: public/openapi.json)
       OPENAPI_TITLE        — API title
       OPENAPI_VERSION      — API version (default: v1)
 
     Example:
-      OPENAPI_SERVER_URL=https://api.example.com/api bundle exec rake openapi:generate
+      OPENAPI_SERVER_URL=https://api.example.com bundle exec rake openapi:generate
   DESC
   task generate: :environment do
     require "json"
@@ -29,7 +33,7 @@ namespace :openapi do
       },
       servers: [
         {
-          url:         ENV.fetch("OPENAPI_SERVER_URL", "http://localhost:3000/api"),
+          url:         ENV.fetch("OPENAPI_SERVER_URL", "http://localhost:3000"),
           description: "Server",
         },
       ],
@@ -42,6 +46,9 @@ namespace :openapi do
         },
       },
       security: [{ Bearer: [] }],
+      # Report documentation gaps (untyped fields/params, unknown types, …).
+      # Use `true` to fail the task instead of warning.
+      strict: :warn,
     )
     # ── End config ────────────────────────────────────────────────────────────
 

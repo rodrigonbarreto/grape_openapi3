@@ -25,13 +25,16 @@ module GrapeOpenapi3
         "delete" => ->(_)              { "delete"  },
       }.freeze
 
-      def self.call(http_method, path)
-        new(http_method, path).call
+      # action: overrides the derived verb (e.g. "patch" → patchProduct). Used by
+      # Document to disambiguate operations that would otherwise share an id.
+      def self.call(http_method, path, action: nil)
+        new(http_method, path, action: action).call
       end
 
-      def initialize(http_method, path)
+      def initialize(http_method, path, action: nil)
         @method = http_method.downcase
         @path   = path
+        @action = action
       end
 
       def call
@@ -47,7 +50,7 @@ module GrapeOpenapi3
 
         return fallback if resources.empty?
 
-        action     = ACTIONS.fetch(@method, ->(_) { @method }).call(trailing_param)
+        action     = @action || ACTIONS.fetch(@method, ->(_) { @method }).call(trailing_param)
         # For known verbs, "list" signals a collection. For unknown verbs (HEAD, OPTIONS…),
         # infer from path: no trailing param means collection → keep last segment plural.
         collection = action == "list" || (!ACTIONS.key?(@method) && !trailing_param)

@@ -23,6 +23,10 @@
     {
       "name": "reports",
       "description": "Reporting endpoints"
+    },
+    {
+      "name": "system",
+      "description": "Operational endpoints"
     }
   ],
   "paths": {
@@ -30,6 +34,7 @@
       "get": {
         "operationId": "listProducts",
         "summary": "List all products",
+        "description": "Paginated list with filters. Query params show value ranges, enums and patterns.",
         "tags": [
           "products"
         ],
@@ -40,9 +45,11 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "description": "Page number (default: 1)"
+              "minimum": 1,
+              "default": 1,
+              "description": "Page number"
             },
-            "description": "Page number (default: 1)"
+            "description": "Page number"
           },
           {
             "name": "per_page",
@@ -50,9 +57,12 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "description": "Items per page (default: 20)"
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "description": "Items per page"
             },
-            "description": "Items per page (default: 20)"
+            "description": "Items per page"
           },
           {
             "name": "search",
@@ -60,19 +70,56 @@
             "required": false,
             "schema": {
               "type": "string",
+              "minLength": 2,
+              "maxLength": 50,
               "description": "Search by name or description"
             },
             "description": "Search by name or description"
           },
           {
-            "name": "category_id",
+            "name": "sku",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
-              "description": "Filter by category"
+              "type": "string",
+              "pattern": "^[A-Z]{3}-\\d{4}$",
+              "description": "Exact SKU"
             },
-            "description": "Filter by category"
+            "description": "Exact SKU"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "published",
+                  "archived"
+                ]
+              },
+              "description": "Any of these statuses"
+            },
+            "description": "Any of these statuses"
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "name",
+                "price",
+                "newest"
+              ],
+              "default": "newest",
+              "description": "Sort order"
+            },
+            "description": "Sort order"
           },
           {
             "name": "active",
@@ -83,15 +130,34 @@
               "description": "Filter by active status"
             },
             "description": "Filter by active status"
+          },
+          {
+            "name": "X-Tenant-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Tenant the request acts on"
           }
         ],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Paginated products",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProductListEntity"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorEntity"
                 }
               }
             }
@@ -107,6 +173,17 @@
         "tags": [
           "products"
         ],
+        "parameters": [
+          {
+            "name": "X-Tenant-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Tenant the request acts on"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -116,15 +193,24 @@
                 "properties": {
                   "name": {
                     "type": "string",
+                    "minLength": 2,
+                    "maxLength": 100,
                     "description": "Product name"
+                  },
+                  "sku": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}-\\d{4}$",
+                    "description": "Stock keeping unit"
                   },
                   "price": {
                     "type": "number",
                     "format": "float",
+                    "minimum": 0.0,
                     "description": "Price in USD"
                   },
                   "stock": {
                     "type": "integer",
+                    "minimum": 0,
                     "description": "Initial stock quantity"
                   },
                   "description": {
@@ -134,17 +220,7 @@
                   },
                   "category_id": {
                     "type": "integer",
-                    "description": "Category ID (belongs_to category)",
-                    "nullable": true
-                  },
-                  "supplier_id": {
-                    "type": "integer",
-                    "description": "Supplier ID (belongs_to supplier)",
-                    "nullable": true
-                  },
-                  "active": {
-                    "type": "boolean",
-                    "description": "Active status (default: true)",
+                    "description": "Category ID",
                     "nullable": true
                   },
                   "tags": {
@@ -152,7 +228,35 @@
                     "items": {
                       "type": "string"
                     },
+                    "maxItems": 10,
                     "description": "Tag list",
+                    "nullable": true
+                  },
+                  "external_ref": {
+                    "oneOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "description": "Legacy id or slug",
+                    "nullable": true
+                  },
+                  "attributes": {
+                    "oneOf": [
+                      {
+                        "type": "object"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        }
+                      }
+                    ],
+                    "description": "Free-form attributes",
                     "nullable": true
                   },
                   "dimensions": {
@@ -188,6 +292,7 @@
                       "properties": {
                         "sku": {
                           "type": "string",
+                          "pattern": "^[A-Z]{3}-\\d{4}$",
                           "description": "Variant SKU"
                         },
                         "color": {
@@ -197,6 +302,7 @@
                         },
                         "stock": {
                           "type": "integer",
+                          "minimum": 0,
                           "description": "Variant stock",
                           "nullable": true
                         }
@@ -211,6 +317,7 @@
                 },
                 "required": [
                   "name",
+                  "sku",
                   "price",
                   "stock",
                   "dimensions"
@@ -230,11 +337,99 @@
               }
             }
           },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorEntity"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict"
+          },
           "401": {
             "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/products/import": {
+      "post": {
+        "operationId": "createProductImport",
+        "summary": "Import products",
+        "tags": [
+          "products"
+        ],
+        "parameters": [
+          {
+            "name": "X-Tenant-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Tenant the request acts on"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "CSV file (multipart upload)"
+                  }
+                },
+                "required": [
+                  "file"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Imported synchronously (small files)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductEntity"
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Import queued (large files)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportJobEntity"
+                }
+              }
+            }
           },
           "422": {
-            "description": "Validation error"
+            "description": "Invalid file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorEntity"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
           }
         }
       }
@@ -252,7 +447,7 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "integer"
             }
           }
         ],
@@ -267,17 +462,24 @@
               }
             }
           },
+          "404": {
+            "description": "Product not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEntity"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Unauthorized"
-          },
-          "404": {
-            "description": "Product not found"
           }
         }
       },
       "put": {
         "operationId": "updateProduct",
-        "summary": "Update a product",
+        "summary": "Replace a product",
         "tags": [
           "products"
         ],
@@ -287,7 +489,93 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 100,
+                    "description": "Product name"
+                  },
+                  "price": {
+                    "type": "number",
+                    "format": "float",
+                    "minimum": 0.0,
+                    "description": "Price in USD"
+                  },
+                  "stock": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Stock quantity"
+                  }
+                },
+                "required": [
+                  "name",
+                  "price",
+                  "stock"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductEntity"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEntity"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorEntity"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patchProduct",
+        "summary": "Update a product partially",
+        "tags": [
+          "products"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
             }
           }
         ],
@@ -300,28 +588,22 @@
                 "properties": {
                   "name": {
                     "type": "string",
+                    "minLength": 2,
+                    "maxLength": 100,
                     "description": "Product name",
                     "nullable": true
                   },
                   "price": {
                     "type": "number",
                     "format": "float",
+                    "minimum": 0.0,
                     "description": "Price in USD",
                     "nullable": true
                   },
                   "stock": {
                     "type": "integer",
+                    "minimum": 0,
                     "description": "Stock quantity",
-                    "nullable": true
-                  },
-                  "description": {
-                    "type": "string",
-                    "description": "Product description",
-                    "nullable": true
-                  },
-                  "active": {
-                    "type": "boolean",
-                    "description": "Active status",
                     "nullable": true
                   }
                 }
@@ -340,14 +622,28 @@
               }
             }
           },
-          "401": {
-            "description": "Unauthorized"
-          },
           "404": {
-            "description": "Product not found"
+            "description": "Product not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEntity"
+                }
+              }
+            }
           },
           "422": {
-            "description": "Validation error"
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorEntity"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
           }
         }
       },
@@ -363,19 +659,26 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "integer"
             }
           }
         ],
         "responses": {
           "204": {
-            "description": "Success"
+            "description": "No Content"
+          },
+          "404": {
+            "description": "Product not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEntity"
+                }
+              }
+            }
           },
           "401": {
             "description": "Unauthorized"
-          },
-          "404": {
-            "description": "Product not found"
           }
         }
       }
@@ -393,7 +696,7 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "integer"
             }
           }
         ],
@@ -419,7 +722,7 @@
         },
         "responses": {
           "201": {
-            "description": "Success",
+            "description": "Image stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -428,14 +731,72 @@
               }
             }
           },
-          "401": {
-            "description": "Unauthorized"
-          },
           "404": {
-            "description": "Product not found"
+            "description": "Product not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEntity"
+                }
+              }
+            }
           },
           "422": {
-            "description": "Invalid file"
+            "description": "Invalid file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorEntity"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/products/{id}/publish": {
+      "post": {
+        "operationId": "publishProduct",
+        "summary": "Publish a product",
+        "tags": [
+          "products"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Product published",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductEntity"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEntity"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
           }
         }
       }
@@ -447,19 +808,68 @@
         "tags": [
           "reports"
         ],
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "description": "Start date (inclusive)"
+            },
+            "description": "Start date (inclusive)"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "description": "End date (inclusive)"
+            },
+            "description": "End date (inclusive)"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Success",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Reports_CategoryEntity"
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Reports_CategoryEntity"
+                  }
                 }
               }
             }
           },
           "401": {
             "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "healthCheck",
+        "summary": "Health check",
+        "tags": [
+          "system"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Service is up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageEntity"
+                }
+              }
+            }
           }
         }
       }
@@ -477,19 +887,30 @@
             },
             "description": "Products"
           },
-          "total": {
-            "type": "integer",
-            "description": "Total count"
-          },
-          "page": {
-            "type": "integer",
-            "description": "Current page"
+          "meta": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Total count"
+              },
+              "page": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Current page"
+              }
+            },
+            "required": [
+              "total",
+              "page"
+            ],
+            "description": "Pagination"
           }
         },
         "required": [
           "data",
-          "total",
-          "page"
+          "meta"
         ]
       },
       "ProductEntity": {
@@ -498,12 +919,21 @@
           "id": {
             "type": "integer",
             "example": 42,
-            "description": "Product ID"
+            "readOnly": true,
+            "description": "Unique ID"
           },
           "name": {
             "type": "string",
+            "minLength": 2,
+            "maxLength": 100,
             "example": "Wireless Mouse",
             "description": "Product name"
+          },
+          "sku": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}-\\d{4}$",
+            "example": "MOU-0042",
+            "description": "Stock keeping unit"
           },
           "description": {
             "type": "string",
@@ -513,14 +943,22 @@
           "price": {
             "type": "number",
             "format": "float",
+            "multipleOf": 0.01,
             "minimum": 0,
-            "example": 29.9,
             "description": "Price in USD"
           },
           "stock": {
             "type": "integer",
             "minimum": 0,
             "description": "Units in stock"
+          },
+          "rating": {
+            "type": "number",
+            "format": "float",
+            "minimum": 1.0,
+            "maximum": 5.0,
+            "description": "Average rating",
+            "nullable": true
           },
           "status": {
             "type": "string",
@@ -530,32 +968,63 @@
               "archived"
             ],
             "default": "draft",
-            "description": "Product status"
-          },
-          "sku": {
-            "type": "string",
-            "format": "uuid",
-            "description": "Stock keeping unit"
-          },
-          "active": {
-            "type": "boolean",
-            "description": "Whether it is active"
+            "description": "Publication status"
           },
           "tags": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 30
             },
+            "minItems": 0,
+            "maxItems": 10,
+            "uniqueItems": true,
             "description": "Tag list"
           },
-          "category": {
-            "allOf": [
+          "external_ref": {
+            "oneOf": [
               {
-                "$ref": "#/components/schemas/Entities_CategoryEntity"
+                "type": "integer"
+              },
+              {
+                "type": "string"
               }
             ],
-            "description": "Product category",
-            "nullable": true
+            "description": "Numeric id or slug in the legacy system"
+          },
+          "attributes": {
+            "oneOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            ],
+            "description": "Free-form attributes"
+          },
+          "legacy_code": {
+            "type": "string",
+            "deprecated": true,
+            "description": "Use sku instead"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Entities_CategoryEntity"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ],
+            "description": "Product category"
           },
           "supplier": {
             "allOf": [
@@ -563,18 +1032,63 @@
                 "$ref": "#/components/schemas/SupplierEntity"
               }
             ],
-            "description": "Product supplier",
-            "nullable": true
+            "readOnly": true,
+            "description": "Product supplier"
+          },
+          "dimensions": {
+            "type": "object",
+            "properties": {
+              "width": {
+                "type": "number",
+                "format": "float",
+                "minimum": 0
+              },
+              "height": {
+                "type": "number",
+                "format": "float",
+                "minimum": 0
+              },
+              "depth": {
+                "type": "number",
+                "format": "float",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "width",
+              "height"
+            ],
+            "description": "Physical dimensions in cm"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "description": "Creation time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
+            "description": "Last update time"
+          },
+          "cost_price": {
+            "type": "number",
+            "format": "float",
+            "description": "Purchase cost (admins only)"
           }
         },
         "required": [
           "id",
           "name",
+          "sku",
           "price",
           "stock",
           "status",
-          "sku",
-          "active"
+          "category",
+          "dimensions",
+          "created_at",
+          "updated_at"
         ]
       },
       "Entities_CategoryEntity": {
@@ -582,7 +1096,9 @@
         "properties": {
           "id": {
             "type": "integer",
-            "description": "Category ID"
+            "example": 42,
+            "readOnly": true,
+            "description": "Unique ID"
           },
           "name": {
             "type": "string",
@@ -599,7 +1115,9 @@
         "properties": {
           "id": {
             "type": "integer",
-            "description": "Supplier ID"
+            "example": 42,
+            "readOnly": true,
+            "description": "Unique ID"
           },
           "name": {
             "type": "string",
@@ -607,6 +1125,7 @@
           },
           "email": {
             "type": "string",
+            "format": "email",
             "description": "Contact email",
             "nullable": true
           }
@@ -614,6 +1133,56 @@
         "required": [
           "id",
           "name"
+        ]
+      },
+      "ValidationErrorEntity": {
+        "type": "object",
+        "properties": {
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Validation messages"
+          }
+        },
+        "required": [
+          "errors"
+        ]
+      },
+      "ImportJobEntity": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Background job id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running"
+            ],
+            "description": "Job status"
+          }
+        },
+        "required": [
+          "job_id",
+          "status"
+        ]
+      },
+      "ErrorEntity": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Error message"
+          }
+        },
+        "required": [
+          "error"
         ]
       },
       "MessageEntity": {

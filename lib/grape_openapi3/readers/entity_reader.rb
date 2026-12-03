@@ -26,10 +26,11 @@ module GrapeOpenapi3
 
       attr_reader :schemas
 
-      def initialize(separator: "_")
-        @schemas   = {}
-        @separator = separator
-        @name_map  = {} # full Ruby class name => assigned schema name
+      def initialize(separator: "_", diagnostics: Diagnostics.new)
+        @schemas     = {}
+        @separator   = separator
+        @diagnostics = diagnostics
+        @name_map    = {} # full Ruby class name => assigned schema name
       end
 
       # Walk the entity graph reachable from the given root entities and assign a
@@ -64,11 +65,27 @@ module GrapeOpenapi3
         return if acc.include?(entity_class)
 
         acc << entity_class
-        entity_class.root_exposures.each do |exposure|
-          next unless represent_exposure?(exposure)
+        collect_exposures(entity_class.root_exposures, acc, [entity_class])
+      end
 
-          nested = resolve_class(exposure.using_class_name)
-          collect(nested, acc) if nested
+      # Walks block exposures and merged entities too: a merged entity gets no
+      # schema of its own, but the entities IT references still do.
+      def collect_exposures(exposures, acc, merging)
+        exposures.each do |exposure|
+          if exposure.nesting?
+            collect_exposures(exposure.nested_exposures, acc, merging)
+          elsif represent_exposure?(exposure)
+            nested = resolve_class(exposure.using_class_name)
+            next unless nested.respond_to?(:root_exposures)
+
+            if exposure.for_merge
+              next if merging.include?(nested)
+
+              collect_exposures(nested.root_exposures, acc, merging + [nested])
+            else
+              collect(nested, acc)
+            end
+          end
         end
       end
 
@@ -109,57 +126,105 @@ module GrapeOpenapi3
       # --- schema building -------------------------------------------------
 
       def build_schema(entity_class)
+        object_schema(entity_class.root_exposures, [entity_class], schema_name(entity_class))
+      end
+
+      # Object schema for a list of exposures — an entity's root exposures or the
+      # children of a block exposure. `merging` guards against merge cycles;
+      # `owner` names the object in strict-mode reports ("Entity.block").
+      def object_schema(exposures, merging, owner)
         properties = {}
         required   = []
-
-        entity_class.root_exposures.each do |exposure|
-          key = exposure.key(nil).to_s
-          doc = exposure.documentation || {}
-
-          prop     = build_property(exposure, doc)
-          ref_like = prop.key?("$ref")
-
-          # OpenAPI 3.0: $ref cannot have sibling properties — wrap in allOf
-          prop = { "allOf" => [prop] } if ref_like && (!doc[:desc].nil? || doc[:nullable])
-
-          # enum/format/example/min/max only apply to value schemas, never to $refs
-          apply_keywords(prop, doc) unless ref_like
-
-          prop["description"] = doc[:desc].to_s unless doc[:desc].nil?
-          prop["nullable"]    = true             if doc[:nullable]
-
-          properties[key] = prop
-          required << key                        if doc[:required]
-        end
+        exposures.each { |exposure| add_exposure(exposure, properties, required, merging, owner) }
 
         schema = { "type" => "object", "properties" => properties }
         schema["required"] = required unless required.empty?
         schema
       end
 
+      def add_exposure(exposure, properties, required, merging, owner)
+        return merge_exposure(exposure, properties, required, merging, owner) if exposure.for_merge
+
+        key = exposure.key(nil).to_s
+        doc = exposure.documentation || {}
+
+        prop     = build_property(exposure, doc, merging, "#{owner}.#{key}")
+        ref_like = prop.key?("$ref")
+        scalar_keywords, own_keywords = KeywordMapper.call(doc)
+
+        # OpenAPI 3.0: $ref cannot have sibling properties. A nullable $ref becomes
+        # anyOf [$ref, null] — `nullable` only widens a `type` in the same schema
+        # (3.0.3), so `allOf + nullable` would still reject null. Any other sibling
+        # (description, readOnly…) just wraps the $ref in allOf.
+        if ref_like && doc[:nullable]
+          prop = { "anyOf" => [prop, null_schema] }
+        elsif ref_like && (!doc[:desc].nil? || own_keywords.any?)
+          prop = { "allOf" => [prop] }
+        end
+
+        # enum/format/example/min/max only apply to value schemas, never to $refs
+        apply_keywords(prop, doc, scalar_keywords) unless ref_like
+
+        prop.merge!(own_keywords)
+        prop["description"] = doc[:desc].to_s unless doc[:desc].nil?
+        prop["nullable"]    = true             if doc[:nullable] && !ref_like
+
+        properties[key] = prop
+        # A conditional exposure (if:/unless:) can be absent, so it is never required.
+        required << key if doc[:required] && !exposure.conditional?
+      end
+
+      # `merge: true` flattens the exposed fields into the parent object instead of
+      # nesting them under the exposure's key.
+      # Merged fields land in the parent, so they are reported under its name.
+      def merge_exposure(exposure, properties, required, merging, owner)
+        source = merge_source(exposure, merging, owner)
+        return unless source
+
+        properties.merge!(source["properties"])
+        required.concat(Array(source["required"])) unless exposure.conditional?
+      end
+
+      def merge_source(exposure, merging, owner)
+        return object_schema(exposure.nested_exposures, merging, owner) if exposure.nesting?
+        return nil unless represent_exposure?(exposure)
+
+        nested = resolve_class(exposure.using_class_name)
+        return nil if !nested.respond_to?(:root_exposures) || merging.include?(nested)
+
+        object_schema(nested.root_exposures, merging + [nested], owner)
+      end
+
       # Attach OpenAPI value keywords from the entity's documentation hash.
       #   enum (or values), format, minimum, maximum → the scalar schema
       #     (the array's items when it's an array of scalars, otherwise the prop)
+      #     values: also takes a Range or a lazy proc (see ValuesMapper)
+      #     min_length, max_length, pattern, multiple_of (see KeywordMapper)
       #   default, example → the property itself
-      def apply_keywords(prop, doc)
+      def apply_keywords(prop, doc, scalar_keywords)
         scalar = scalar_target(prop)
-        enum   = doc[:enum] || doc[:values]
 
         if scalar
-          scalar["enum"]    = Array(enum)       if enum
+          scalar.merge!(ValuesMapper.call(doc[:enum] || doc[:values]))
+          scalar.merge!(scalar_keywords)
           scalar["format"]  = doc[:format].to_s if doc[:format]
-          scalar["minimum"] = doc[:minimum]     unless doc[:minimum].nil?
-          scalar["maximum"] = doc[:maximum]     unless doc[:maximum].nil?
+          scalar["minimum"] = ValuesMapper.json_number(doc[:minimum]) unless doc[:minimum].nil?
+          scalar["maximum"] = ValuesMapper.json_number(doc[:maximum]) unless doc[:maximum].nil?
         end
 
         prop["default"] = doc[:default] unless doc[:default].nil?
         prop["example"] = doc[:example] unless doc[:example].nil?
       end
 
+      # OpenAPI 3.0 has no `type: null`; this is the 3.0 way to accept only null.
+      def null_schema
+        { "type" => "object", "nullable" => true, "enum" => [nil] }
+      end
+
       # The schema that scalar keywords belong to, or nil when there is none
       # (e.g. an array of $refs). For an array of scalars it is the `items` schema.
       def scalar_target(prop)
-        return nil if prop.key?("$ref") || prop.key?("allOf")
+        return nil if prop.key?("$ref") || prop.key?("allOf") || prop.key?("anyOf")
 
         if prop["type"] == "array"
           items = prop["items"]
@@ -169,15 +234,36 @@ module GrapeOpenapi3
         end
       end
 
-      def build_property(exposure, doc)
-        if represent_exposure?(exposure)
-          nested_class = resolve_class(exposure.using_class_name)
-          nested_name  = register(nested_class)
-          ref          = { "$ref" => "#/components/schemas/#{nested_name}" }
+      def build_property(exposure, doc, merging, location)
+        if exposure.nesting?
+          # Block exposure: `expose :stats do ... end` → inline object schema
+          object_schema(exposure.nested_exposures, merging, location)
+        elsif represent_exposure?(exposure)
+          ref = entity_ref(exposure, location)
           doc[:is_array] ? { "type" => "array", "items" => ref } : ref
         else
-          TypeMapper.call(doc[:type] || String)
+          scalar_property(doc[:type], location)
         end
+      end
+
+      # $ref to the `using:` entity; a plain object when it cannot be resolved
+      # (a $ref to a missing schema would make the whole document invalid).
+      def entity_ref(exposure, location)
+        nested_name = register(resolve_class(exposure.using_class_name))
+        return { "$ref" => "#/components/schemas/#{nested_name}" } if nested_name
+
+        @diagnostics.report(location, "using: #{exposure.using_class_name} cannot be resolved — documented as object")
+        { "type" => "object" }
+      end
+
+      def scalar_property(type, location)
+        if type.nil?
+          @diagnostics.report(location, "no documentation type — documented as string")
+        elsif (unknown = TypeMapper.unknown_type(type))
+          @diagnostics.report(location, "unknown type #{unknown} — documented as string")
+        end
+
+        TypeMapper.call(type || String)
       end
 
       def represent_exposure?(exposure)

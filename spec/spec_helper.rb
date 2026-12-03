@@ -7,6 +7,9 @@ require "grape-entity"
 require_relative "support/test_entities"
 require_relative "support/collision_entities"
 require_relative "support/test_api"
+require_relative "support/contract_api"
+require_relative "support/strict_api"
+require_relative "support/openapi_validation"
 
 RSpec.configure do |config|
   config.example_status_persistence_file_path = ".rspec_status"

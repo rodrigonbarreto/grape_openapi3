@@ -9,6 +9,7 @@
 *.gem
 .idea
 .DS_Store
+update.md
 
 
 # Ignore bundler config.

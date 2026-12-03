@@ -7,22 +7,26 @@
   },
   "servers": [
     {
-      "url": "http://localhost:3000/api/v1",
-      "description": "Server"
+      "url": "http://localhost:3000",
+      "description": "This server"
     }
   ],
   "tags": [
     {
       "name": "products",
       "description": "Product management"
+    },
+    {
+      "name": "categories",
+      "description": "Product categories"
     }
   ],
   "paths": {
     "/api/v1/products": {
       "get": {
         "operationId": "listProducts",
-        "summary": "List all products",
-        "description": "Returns a paginated list of products. Supports filtering by name, category, and active status.",
+        "summary": "List products",
+        "description": "Paginated, filterable and sortable list of products.",
         "tags": [
           "products"
         ],
@@ -33,9 +37,11 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "description": "Page number (default: 1)"
+              "minimum": 1,
+              "default": 1,
+              "description": "Page number"
             },
-            "description": "Page number (default: 1)"
+            "description": "Page number"
           },
           {
             "name": "per_page",
@@ -43,9 +49,12 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "description": "Items per page (max: 100)"
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "description": "Items per page"
             },
-            "description": "Items per page (max: 100)"
+            "description": "Items per page"
           },
           {
             "name": "search",
@@ -53,6 +62,8 @@
             "required": false,
             "schema": {
               "type": "string",
+              "maxLength": 100,
+              "minLength": 1,
               "description": "Filter by name or description"
             },
             "description": "Filter by name or description"
@@ -76,15 +87,50 @@
               "description": "Filter by active status"
             },
             "description": "Filter by active status"
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "name",
+                "price",
+                "newest"
+              ],
+              "default": "newest",
+              "description": "Sort order"
+            },
+            "description": "Sort order"
+          },
+          {
+            "name": "X-Request-Id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional client trace id; echoed back and used to tag the logs"
           }
         ],
         "responses": {
           "200": {
-            "description": "List of products returned successfully.",
+            "description": "Paginated list of products",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProductListEntity"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid query parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorEntity"
                 }
               }
             }
@@ -97,9 +143,20 @@
       "post": {
         "operationId": "createProduct",
         "summary": "Create a product",
-        "description": "Creates a new product. Name, price and stock are required.",
+        "description": "Name, price and stock are required.",
         "tags": [
           "products"
+        ],
+        "parameters": [
+          {
+            "name": "X-Request-Id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional client trace id; echoed back and used to tag the logs"
+          }
         ],
         "requestBody": {
           "required": true,
@@ -110,19 +167,24 @@
                 "properties": {
                   "name": {
                     "type": "string",
+                    "minLength": 2,
+                    "maxLength": 100,
                     "description": "Product name"
                   },
                   "price": {
                     "type": "number",
-                    "format": "float",
+                    "format": "double",
+                    "minimum": 0,
                     "description": "Price in USD"
                   },
                   "stock": {
                     "type": "integer",
+                    "minimum": 0,
                     "description": "Initial stock quantity"
                   },
                   "description": {
                     "type": "string",
+                    "maxLength": 2000,
                     "description": "Full description",
                     "nullable": true
                   },
@@ -133,7 +195,8 @@
                   },
                   "active": {
                     "type": "boolean",
-                    "description": "Active status (default: true)",
+                    "default": true,
+                    "description": "Active status",
                     "nullable": true
                   }
                 },
@@ -148,7 +211,7 @@
         },
         "responses": {
           "201": {
-            "description": "Product created successfully.",
+            "description": "Product created",
             "content": {
               "application/json": {
                 "schema": {
@@ -177,7 +240,6 @@
       "get": {
         "operationId": "getProduct",
         "summary": "Get a product",
-        "description": "Returns a single product by its ID.",
         "tags": [
           "products"
         ],
@@ -187,15 +249,22 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "integer",
-              "description": "Product ID"
+              "type": "integer"
+            }
+          },
+          {
+            "name": "X-Request-Id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
             },
-            "description": "Product ID"
+            "description": "Optional client trace id; echoed back and used to tag the logs"
           }
         ],
         "responses": {
           "200": {
-            "description": "Product returned successfully.",
+            "description": "Product found",
             "content": {
               "application/json": {
                 "schema": {
@@ -221,8 +290,8 @@
       },
       "put": {
         "operationId": "updateProduct",
-        "summary": "Update a product",
-        "description": "Partially updates a product. Only the provided fields are changed.",
+        "summary": "Replace a product",
+        "description": "Full replacement: name, price and stock are required.",
         "tags": [
           "products"
         ],
@@ -232,10 +301,129 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "integer",
-              "description": "Product ID"
+              "type": "integer"
+            }
+          },
+          {
+            "name": "X-Request-Id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
             },
-            "description": "Product ID"
+            "description": "Optional client trace id; echoed back and used to tag the logs"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 100,
+                    "description": "Product name"
+                  },
+                  "price": {
+                    "type": "number",
+                    "format": "double",
+                    "minimum": 0,
+                    "description": "Price in USD"
+                  },
+                  "stock": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Stock quantity"
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "description": "Full description",
+                    "nullable": true
+                  },
+                  "category_id": {
+                    "type": "integer",
+                    "description": "Category ID",
+                    "nullable": true
+                  },
+                  "active": {
+                    "type": "boolean",
+                    "description": "Active status",
+                    "nullable": true
+                  }
+                },
+                "required": [
+                  "name",
+                  "price",
+                  "stock"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Product replaced",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductEntity"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEntity"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorEntity"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patchProduct",
+        "summary": "Update a product partially",
+        "description": "Only the provided fields are changed.",
+        "tags": [
+          "products"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "X-Request-Id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional client trace id; echoed back and used to tag the logs"
           }
         ],
         "requestBody": {
@@ -247,22 +435,27 @@
                 "properties": {
                   "name": {
                     "type": "string",
+                    "minLength": 2,
+                    "maxLength": 100,
                     "description": "Product name",
                     "nullable": true
                   },
                   "price": {
                     "type": "number",
-                    "format": "float",
+                    "format": "double",
+                    "minimum": 0,
                     "description": "Price in USD",
                     "nullable": true
                   },
                   "stock": {
                     "type": "integer",
+                    "minimum": 0,
                     "description": "Stock quantity",
                     "nullable": true
                   },
                   "description": {
                     "type": "string",
+                    "maxLength": 2000,
                     "description": "Full description",
                     "nullable": true
                   },
@@ -283,7 +476,7 @@
         },
         "responses": {
           "200": {
-            "description": "Product updated successfully.",
+            "description": "Product updated",
             "content": {
               "application/json": {
                 "schema": {
@@ -330,18 +523,99 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "integer",
-              "description": "Product ID"
+              "type": "integer"
+            }
+          },
+          {
+            "name": "X-Request-Id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
             },
-            "description": "Product ID"
+            "description": "Optional client trace id; echoed back and used to tag the logs"
           }
         ],
         "responses": {
           "204": {
-            "description": "Success"
+            "description": "No Content"
           },
           "404": {
             "description": "Product not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEntity"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/v1/categories": {
+      "get": {
+        "operationId": "listCategories",
+        "summary": "List categories",
+        "tags": [
+          "categories"
+        ],
+        "responses": {
+          "200": {
+            "description": "All categories, with product counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CategoryEntity"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/v1/categories/{id}/products": {
+      "get": {
+        "operationId": "listCategoryProducts",
+        "summary": "List a category's products",
+        "tags": [
+          "categories"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Products in the category",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProductEntity"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Category not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -371,14 +645,23 @@
           },
           "total": {
             "type": "integer",
+            "minimum": 0,
             "description": "Total number of records"
           },
           "page": {
             "type": "integer",
+            "minimum": 1,
             "description": "Current page"
+          },
+          "per_page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Items per page"
           },
           "pages": {
             "type": "integer",
+            "minimum": 0,
             "description": "Total pages"
           }
         },
@@ -386,6 +669,7 @@
           "data",
           "total",
           "page",
+          "per_page",
           "pages"
         ]
       },
@@ -394,10 +678,14 @@
         "properties": {
           "id": {
             "type": "integer",
+            "example": 42,
             "description": "Product ID"
           },
           "name": {
             "type": "string",
+            "minLength": 2,
+            "maxLength": 100,
+            "example": "Wireless Mouse",
             "description": "Product name"
           },
           "description": {
@@ -408,42 +696,78 @@
           "price": {
             "type": "number",
             "format": "float",
+            "minimum": 0,
+            "example": 29.9,
             "description": "Price in USD"
           },
           "stock": {
             "type": "integer",
+            "minimum": 0,
             "description": "Units in stock"
           },
+          "in_stock": {
+            "type": "boolean",
+            "description": "Whether at least one unit is in stock"
+          },
           "category": {
-            "allOf": [
+            "anyOf": [
               {
                 "$ref": "#/components/schemas/CategoryEntity"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
               }
             ],
-            "description": "Product category",
-            "nullable": true
+            "description": "Product category"
           },
           "active": {
             "type": "boolean",
             "description": "Whether the product is active"
           },
+          "links": {
+            "type": "object",
+            "properties": {
+              "self": {
+                "type": "string",
+                "format": "uri-reference",
+                "readOnly": true,
+                "description": "This product"
+              }
+            },
+            "required": [
+              "self"
+            ],
+            "description": "Related resources"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
+            "readOnly": true,
             "description": "Creation timestamp"
           },
           "updated_at": {
             "type": "string",
             "format": "date-time",
+            "readOnly": true,
             "description": "Last update timestamp"
           }
         },
         "required": [
           "id",
           "name",
+          "description",
           "price",
           "stock",
-          "active"
+          "in_stock",
+          "category",
+          "active",
+          "links",
+          "created_at",
+          "updated_at"
         ]
       },
       "CategoryEntity": {
@@ -456,23 +780,16 @@
           "name": {
             "type": "string",
             "description": "Category name"
+          },
+          "products_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of products (GET /categories only)"
           }
         },
         "required": [
           "id",
           "name"
-        ]
-      },
-      "ErrorEntity": {
-        "type": "object",
-        "properties": {
-          "error": {
-            "type": "string",
-            "description": "Error message"
-          }
-        },
-        "required": [
-          "error"
         ]
       },
       "ValidationErrorEntity": {
@@ -488,6 +805,18 @@
         },
         "required": [
           "errors"
+        ]
+      },
+      "ErrorEntity": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Error message"
+          }
+        },
+        "required": [
+          "error"
         ]
       }
     },

@@ -78,7 +78,7 @@ RSpec.describe GrapeOpenapi3::Readers::EntityReader do
     it "never attaches value keywords to a $ref property" do
       address = props["address"]
       expect(address).not_to have_key("enum")
-      expect(address.dig("allOf", 0)).to eq("$ref" => "#/components/schemas/AddressEntity")
+      expect(address.dig("anyOf", 0)).to eq("$ref" => "#/components/schemas/AddressEntity")
     end
   end
 
@@ -89,17 +89,39 @@ RSpec.describe GrapeOpenapi3::Readers::EntityReader do
       expect(reader.schemas).to have_key("AddressEntity")
     end
 
-    # The `address` exposure carries desc + nullable, so per OpenAPI 3.0 the $ref
-    # must be wrapped in allOf (a $ref cannot have sibling keywords).
-    it "uses $ref (wrapped in allOf) for the nested field" do
+    # The `address` exposure is nullable. In OpenAPI 3.0.3 `nullable` only
+    # widens a `type` in the same schema, so `allOf: [$ref] + nullable` would
+    # still reject null. A nullable $ref becomes anyOf [$ref, null-only schema].
+    it "uses anyOf [$ref, null] for a nullable nested field" do
       address = reader.schemas.dig("UserEntity", "properties", "address")
-      expect(address.dig("allOf", 0, "$ref")).to eq("#/components/schemas/AddressEntity")
+      expect(address["anyOf"]).to eq([
+        { "$ref" => "#/components/schemas/AddressEntity" },
+        { "type" => "object", "nullable" => true, "enum" => [nil] },
+      ])
+      expect(address).not_to have_key("nullable")
     end
 
-    it "keeps the description as a sibling of allOf" do
+    it "keeps the description as a sibling of anyOf" do
       address = reader.schemas.dig("UserEntity", "properties", "address")
       expect(address["description"]).to eq("Home address")
-      expect(address["nullable"]).to be true
+    end
+  end
+
+  describe "nullable $ref under a strict OpenAPI 3.0 validator" do
+    let(:doc) { GrapeOpenapi3.generate(TestApp::API, info: { title: "t", version: "1" }) }
+    let(:user_schema) { JSONSchemer.openapi(JSON.parse(JSON.generate(doc))).ref("#/components/schemas/UserEntity") }
+    let(:user) { { "id" => 1, "name" => "Ana", "status" => "active" } }
+
+    it "accepts null" do
+      expect(user_schema.valid?(user.merge("address" => nil))).to be true
+    end
+
+    it "accepts a valid nested object" do
+      expect(user_schema.valid?(user.merge("address" => { "street" => "Main", "city" => "Lisbon" }))).to be true
+    end
+
+    it "still rejects an invalid nested object" do
+      expect(user_schema.valid?(user.merge("address" => { "street" => "Main" }))).to be false
     end
   end
 

@@ -14,5 +14,6 @@ module V1
 
     mount V1::OpenapiDoc
     mount V1::Products
+    mount V1::Categories
   end
 end

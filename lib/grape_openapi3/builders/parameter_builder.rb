@@ -23,15 +23,16 @@ module GrapeOpenapi3
       BODY_METHODS = %w[post put patch].freeze
       PATH_SEGMENT = /\{(\w+)\}/
 
-      def self.call(route_data)
-        new(route_data).call
+      def self.call(route_data, diagnostics: Diagnostics.new)
+        new(route_data, diagnostics: diagnostics).call
       end
 
-      def initialize(route_data)
-        @route      = route_data
-        @path       = route_data[:path]
-        @method     = route_data[:http_method]
-        @path_names = @path.scan(PATH_SEGMENT).flatten.to_set
+      def initialize(route_data, diagnostics: Diagnostics.new)
+        @route       = route_data
+        @path        = route_data[:path]
+        @method      = route_data[:http_method]
+        @path_names  = @path.scan(PATH_SEGMENT).flatten.to_set
+        @diagnostics = diagnostics
       end
 
       def call
@@ -53,12 +54,28 @@ module GrapeOpenapi3
         end
 
         {
-          parameters:   inline,
+          parameters:   inline + header_parameters,
           request_body: build_request_body(json, formdata),
         }
       end
 
       private
+
+      # `desc "...", headers: { "X-Tenant" => { description: "...", required: true } }`
+      def header_parameters
+        (@route[:headers] || {}).map do |name, spec|
+          spec  = spec.is_a?(Hash) ? spec : {}
+          param = {
+            "name"     => name.to_s,
+            "in"       => "header",
+            "required" => (spec[:required] || spec["required"]) == true,
+            "schema"   => TypeMapper.call(spec[:type] || spec["type"] || String),
+          }
+          desc = spec[:description] || spec["description"] || spec[:desc] || spec["desc"]
+          param["description"] = desc.to_s if desc
+          param
+        end
+      end
 
       # Group every param entry under its top-level name, keeping the full bracket
       # keys so the body schema can be rebuilt with nesting.
@@ -108,7 +125,7 @@ module GrapeOpenapi3
       end
 
       def build_parameter(name, defn, loc)
-        schema = leaf_schema(defn, nullable: false)
+        schema = leaf_schema(defn, name: name, nullable: false)
 
         param = {
           "name"     => name,
@@ -155,13 +172,14 @@ module GrapeOpenapi3
             node = node[:children][seg]
           end
           node[:defn] = defn
+          node[:key]  = key
         end
 
         node_to_schema(root)
       end
 
       def node_to_schema(node)
-        return leaf_schema(node[:defn] || {}) if node[:children].empty?
+        return leaf_schema(node[:defn] || {}, name: node[:key]) if node[:children].empty?
 
         object = build_object(node[:children])
         array_container?(node[:defn]) ? wrap_array(object, node[:defn]) : decorate(object, node[:defn])
@@ -193,17 +211,30 @@ module GrapeOpenapi3
       end
 
       # A scalar/terminal param: map its type and attach enum/default/desc/nullable.
-      def leaf_schema(defn, nullable: nil)
+      def leaf_schema(defn, name:, nullable: nil)
+        report_type_gap(name, defn[:type])
         schema = TypeMapper.call(defn[:type] || String)
         decorate(schema, defn, nullable: nullable)
       end
 
-      # Attach enum/default/description and (for body params) nullable when optional.
+      def report_type_gap(name, type)
+        location = "#{@method.upcase} #{@path}"
+        if type.nil?
+          @diagnostics.report(location, "param #{name} has no type — documented as string")
+        elsif (unknown = TypeMapper.unknown_type(type))
+          @diagnostics.report(location, "param #{name} has unknown type #{unknown} — documented as string")
+        end
+      end
+
+      # Attach values/default/description and (for body params) nullable when optional.
+      # `values:` constrains each element of an array param, so it goes on `items`.
       def decorate(schema, defn, nullable: nil)
         return schema unless defn
 
-        schema["enum"]    = Array(defn[:values]) if defn[:values]
-        schema["default"] = defn[:default]       unless defn[:default].nil?
+        constrained = schema["type"] == "array" && schema["items"].is_a?(Hash) ? schema["items"] : schema
+        constrained.merge!(ValuesMapper.call(defn[:values]))
+        apply_constraints(schema, constrained, defn)
+        schema["default"] = defn[:default] unless defn[:default].nil?
 
         desc = defn[:desc] || defn[:description]
         schema["description"] = desc.to_s if desc
@@ -212,6 +243,28 @@ module GrapeOpenapi3
         schema["nullable"] = true if nullable
 
         schema
+      end
+
+      # Validator constraints (regexp:, length:, allow_blank:) plus any keywords
+      # in the param's documentation: hash. Grape's length: counts characters on
+      # a string and elements on an array; regexp: checks each array element.
+      def apply_constraints(schema, constrained, defn)
+        scalar, own = KeywordMapper.call(defn[:documentation])
+        array       = !constrained.equal?(schema)
+
+        min = defn[:length_is] || defn[:min_length]
+        max = defn[:length_is] || defn[:max_length]
+        target, min_key, max_key = array ? [own, "minItems", "maxItems"] : [scalar, "minLength", "maxLength"]
+        target[min_key] ||= min if min
+        target[max_key] ||= max if max
+
+        scalar["minLength"] ||= 1 if defn[:allow_blank] == false && constrained["type"] == "string"
+
+        pattern = KeywordMapper.pattern(defn[:regexp])
+        scalar["pattern"] ||= pattern if pattern
+
+        constrained.merge!(scalar)
+        schema.merge!(own)
       end
     end
   end
